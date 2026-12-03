@@ -62,7 +62,7 @@ class SeeGeneralReportAdminView(LoginRequiredMixin, UserPassesTestMixin, View):
         date_to_input = request.GET.get("date_to")
         date_to = datetime.strptime(date_to_input, '%Y-%m-%d').date() if (date_to_input and date_to_input != "") else today
         total_children = Ward.objects.filter(ward_status="active")
-        total_classrooms = Classroom.objects.filter()
+        total_classrooms = Classroom.objects.all()
         total_active_staff = StaffProfile.objects.filter(staff__is_active=True)
         day_total_present = Attendance.objects.filter(attendance_status="present", attendance_date=today).count()
         day_total_children = total_children.count()
@@ -91,25 +91,25 @@ class SeeGeneralReportAdminView(LoginRequiredMixin, UserPassesTestMixin, View):
                 cur_day_total_children = total_children.filter(
                     Q(ward_date_added__lt=cur_date)&
                     (Q(ward_status="active") | (Q(ward_status="inactive") & Q(ward_date_removed__gte=cur_date)))
-                ).count()
+                )
 
                 day_total_daily_reports_filled = DailyDetails.objects.filter(
                     daily_details_date = cur_date
-                ).count()
+                )
 
                 day_present_count = Attendance.objects.filter(
                     attendance_date = cur_date,
                     attendance_status = "present",
                     attendance_ward__in = total_children
-                ).count()
+                )
 
 
 
-                percentages.append((day_present_count / cur_day_total_children) * 100)
+                percentages.append((day_present_count.count() / cur_day_total_children.count()) * 100)
                 attendance_days.append(f"{cur_date.strftime('%a, %d %b')}")
-                dd_percentages += (day_total_daily_reports_filled / cur_day_total_children) * 100
-                dd_submitted += day_total_daily_reports_filled
-                dd_expected += cur_day_total_children
+                dd_percentages += (day_total_daily_reports_filled.count() / cur_day_total_children.count()) * 100
+                dd_submitted += day_total_daily_reports_filled.count()
+                dd_expected += cur_day_total_children.count()
 
 
 
@@ -149,13 +149,73 @@ class SeeGeneralReportAdminView(LoginRequiredMixin, UserPassesTestMixin, View):
                 attendance_percentages.append((cur_date_present / cur_date_total_children) * 100)
                 attendance_days.append(f"{cur_date.strftime('%a, %d %b')}")
                 j += 1
-                
 
-        
+        class_attendances = []
+        class_report_submissions = []
+        classes = []
+        for classroom in total_classrooms:
+            classes.append(f'{classroom.class_name}')
+            class_attendances_count = Attendance.objects.filter(attendance_ward__ward_class=classroom, attendance_date=today).count()
+            class_dd_submission_count = DailyDetails.objects.filter(daily_details_ward__ward_class=classroom, daily_details_date=today).count()
+            class_daily_reports_filled = total_daily_reports.filter(daily_details_ward__ward_class=classroom).count()
+            class_present_wards = Attendance.objects.filter(attendance_status="present", attendance_date=today, attendance_ward__ward_class=classroom).count()
+            class_active_wards = total_children.filter(ward_class=classroom,ward_status="active").count()
+
+            if date_from:
+                days = 0
+                period_days = (date_to - (date_from or date_to - timezone.timedelta(days=7))).days + 1
+                day_attendances = 0
+                day_submissions = 0
+                for i in range(max(period_days, 0)):
+                    cur_date = date_from + timezone.timedelta(days=i)
+                    if cur_date in holidays:
+                        continue
+                    days += 1
+                    class_daily_reports_filled = DailyDetails.objects.filter(
+                        daily_details_date = cur_date,
+                        daily_details_ward__ward_class = classroom
+                    ).count()
+                    class_present_wards = Attendance.objects.filter(
+                    attendance_date = cur_date,
+                    attendance_status = "present",
+                    attendance_ward__in = total_children
+                    ).count()
+                    cur_day_total_children = total_children.filter(
+                        Q(ward_date_added__lt=cur_date)&
+                        (Q(ward_status="active") | (Q(ward_status="inactive") & Q(ward_date_removed__gte=cur_date)))
+                    ).count()
+                    day_attendances += (class_present_wards / cur_day_total_children) * 100
+                    day_submissions += (class_daily_reports_filled / cur_day_total_children) * 100
+                class_report_submissions.append(day_submissions/days)
+                class_attendances.append(day_attendances/days)
+                classroom.attendances = day_attendances/days
+                classroom.report_submissions = class_daily_reports_filled
+                classroom.total_reports = class_present_wards
+                classroom.total_wards = class_active_wards
+
+            else:
+                classes.append(f'{classroom.class_name}')
+                class_daily_reports_filled = DailyDetails.objects.filter(
+                    daily_details_date = today,
+                    daily_details_ward__ward_class = classroom
+                ).count()
+                class_present_wards = Attendance.objects.filter(
+                attendance_date = today,
+                attendance_status = "present",
+                attendance_ward__in = total_children
+                ).count()
+                class_attendances.append((class_attendances_count / class_active_wards) * 100)
+                class_report_submissions.append((class_dd_submission_count / class_active_wards) * 100)
+                classroom.report_submissions = class_daily_reports_filled
+                classroom.attendances = (class_present_wards / class_active_wards) * 100
+                classroom.total_reports = class_present_wards
+                classroom.total_wards = class_active_wards
+                classroom.reports_completion = (classroom.report_submissions / classroom.total_wards) * 100
 
         context = {
             "total_children" : total_children.count(),
-            "total_classrooms" : total_classrooms.count(),
+            "total_classrooms_count" : total_classrooms.count(),
+            "total_classrooms" : total_classrooms,
             "total_staff" : total_active_staff.count(),
             "average_attendance" : average_percentage_attendance,
             "average_dd_filled" : average_dd_filled_percentage,
@@ -163,7 +223,10 @@ class SeeGeneralReportAdminView(LoginRequiredMixin, UserPassesTestMixin, View):
             "dd_expected" : dd_expected,
             "dd_outstanding" : dd_expected - dd_submitted,
             "chart_attendance_data" : attendance_percentages,
-            "chart_attendance_labels" : attendance_days
+            "chart_attendance_labels" : attendance_days,
+            "class_comp_chart_labels" : classes, 
+            "class_comp_chart_data_attendance" : class_attendances, 
+            "class_comp_chart_data_rep_submission" : class_report_submissions, 
         }
 
         return render(request, "staff/general_report_admin.html", context)
